@@ -10,7 +10,8 @@ python -m pip install -e ".[test]"
 uvicorn app.main:app --reload
 ```
 
-The backend loads `GEMINI_API_KEY` from the repository-root `.env` file.
+The backend loads `GEMINI_API_KEY` and `CORS_ORIGINS` from the repository-root
+`.env` file. Copy `.env.example` to `.env` for local development.
 
 ## Run the frontend
 
@@ -54,4 +55,29 @@ The response contains the transcript:
   "text": "Transcribed text"
 }
 ```
+
+## Deploy to Render
+
+The repository includes a Render Blueprint at `render.yaml`. It creates:
+
+- `transflow-backend`: an always-on Python web service
+- `transflow-frontend`: a static frontend service
+
+The backend uses a paid `0.5c-512mb` plan because Render's free web-service
+plan spins down when idle and is not intended for production. The static
+frontend remains free.
+
+In the Render dashboard:
+
+1. Create a new Blueprint and select this repository.
+2. Enter the Gemini API key when Render asks for `GEMINI_API_KEY`.
+3. Apply the Blueprint.
+
+The Blueprint uses these public service URLs:
+
+- Backend: `https://transflow-backend.onrender.com`
+- Frontend: `https://transflow-frontend.onrender.com`
+
+If either service name is changed in Render, update `CORS_ORIGINS` and
+`VITE_API_URL` in `render.yaml` to match the new URLs.
 
