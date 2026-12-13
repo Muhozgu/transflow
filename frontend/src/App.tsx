@@ -1,6 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 type IconName = "copy" | "download" | "mic" | "pause" | "play" | "stop" | "wave";
+
+type RecordingSession = {
+  id: string;
+  text: string;
+  duration: number;
+};
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -20,28 +26,154 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   );
 }
 
-const transcript = [
-  { speaker: "Maya", time: "00:12", color: "#ef9068", text: "I think the key is making the experience feel less like a utility and more like a quiet companion in the room." },
-  { speaker: "Jon", time: "00:21", color: "#68a493", text: "Exactly. It should disappear while you’re speaking, but be incredibly useful the moment you need to look back." },
-  { speaker: "Maya", time: "00:31", color: "#ef9068", text: "And perhaps we can surface the important moments naturally — not interrupting, just gently marking them as the conversation unfolds." },
-];
-
 const bars = [14, 22, 17, 35, 25, 44, 30, 19, 48, 34, 27, 53, 39, 23, 45, 56, 29, 41, 24, 49, 35, 19, 43, 28, 52, 36, 21, 47, 31, 17, 40, 26, 45, 21, 34, 15, 25, 38, 18, 30];
 
+function formatDuration(seconds: number) {
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 export default function App() {
-  const [recording, setRecording] = useState(true);
-  const [elapsed, setElapsed] = useState(42);
+  const [status, setStatus] = useState<"idle" | "recording" | "paused" | "processing">("idle");
+  const [elapsed, setElapsed] = useState(0);
   const [copied, setCopied] = useState(false);
   const [playingLine, setPlayingLine] = useState<number | null>(null);
+  const [sessions, setSessions] = useState<RecordingSession[]>([]);
+  const [error, setError] = useState("");
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recordingDurationRef = useRef(0);
 
   useEffect(() => {
-    if (!recording) return;
+    if (status !== "recording") return;
     const timer = window.setInterval(() => setElapsed((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
-  }, [recording]);
+  }, [status]);
 
-  const displayTime = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
-  const plainTranscript = transcript.map((line) => `${line.speaker} (${line.time})\n${line.text}`).join("\n\n");
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  const displayTime = formatDuration(elapsed);
+  const isRecording = status === "recording";
+  const transcript = sessions.map((session, index) => ({
+    speaker: `Session ${index + 1}`,
+    time: formatDuration(session.duration),
+    color: index % 2 === 0 ? "#ef9068" : "#68a493",
+    text: session.text,
+  }));
+  const plainTranscript = sessions
+    .map((session, index) => `Session ${index + 1}\n${session.text}`)
+    .join("\n\n");
+
+  async function uploadRecording(blob: Blob, duration: number) {
+    setStatus("processing");
+    setError("");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", blob, "recording.webm");
+
+      const apiBaseUrl = import.meta.env.VITE_API_URL?.replace(/\/$/, "") ?? "";
+      const response = await fetch(`${apiBaseUrl}/v1/transcriptions`, {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new Error(body?.detail || `Transcription failed (${response.status})`);
+      }
+
+      const body = await response.json() as { text?: string };
+      if (!body.text) throw new Error("The backend returned an empty transcript.");
+      const text = body.text;
+      setSessions((previous) => [
+        ...previous,
+        {
+          id: crypto.randomUUID(),
+          text,
+          duration,
+        },
+      ]);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Transcription failed.");
+    } finally {
+      setStatus("idle");
+    }
+  }
+
+  async function startRecording() {
+    setError("");
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError("Audio recording is not supported in this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+
+      const mimeType = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg",
+      ].find((type) => MediaRecorder.isTypeSupported(type));
+
+      const recorder = new MediaRecorder(
+        stream,
+        mimeType ? { mimeType } : undefined,
+      );
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        streamRef.current?.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+        chunksRef.current = [];
+        void uploadRecording(blob, recordingDurationRef.current);
+      };
+
+      recorder.start();
+      setElapsed(0);
+      recordingDurationRef.current = 0;
+      setStatus("recording");
+    } catch (recordingError) {
+      setError(recordingError instanceof Error ? recordingError.message : "Could not start recording.");
+    }
+  }
+
+  function togglePause() {
+    const recorder = recorderRef.current;
+    if (!recorder) {
+      void startRecording();
+      return;
+    }
+
+    if (recorder.state === "recording") {
+      recorder.pause();
+      setStatus("paused");
+    } else if (recorder.state === "paused") {
+      recorder.resume();
+      setStatus("recording");
+    }
+  }
+
+  function stopRecording() {
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state === "inactive") return;
+    recordingDurationRef.current = elapsed;
+    recorder.stop();
+    setStatus("processing");
+  }
 
   function copyTranscript() {
     navigator.clipboard?.writeText(plainTranscript);
@@ -70,29 +202,36 @@ export default function App() {
         </div>
       </header>
 
-      <section className={`recording-panel ${recording ? "is-recording" : ""}`}>
+      <section className={`recording-panel ${isRecording ? "is-recording" : ""}`}>
         <div className="section-label"><span>01</span> Real-time recording</div>
         <div className="recording-main">
           <div className="recording-status">
             <div className="mic-orb"><Icon name="mic" size={23} /></div>
             <div>
-              <strong>{recording ? "Listening..." : "Recording paused"}</strong>
-              <span>{recording ? "English (US) · 2 speakers" : "Resume when you’re ready"}</span>
+              <strong>
+                {status === "recording" && "Listening..."}
+                {status === "paused" && "Recording paused"}
+                {status === "processing" && "Transcribing..."}
+                {status === "idle" && "Ready to record"}
+              </strong>
+              <span>
+                {status === "idle" ? "Press the microphone to begin" : "Gemini Transcribe 1"}
+              </span>
             </div>
           </div>
 
           <div className="waveform" aria-label="Live audio waveform">
             {bars.map((height, index) => (
-              <span key={index} style={{ height: recording ? `${height}px` : "4px", animationDelay: `${index * -0.06}s` }} />
+              <span key={index} style={{ height: isRecording ? `${height}px` : "4px", animationDelay: `${index * -0.06}s` }} />
             ))}
           </div>
 
           <div className="record-controls">
             <div className="timer"><span />{displayTime}</div>
-            <button className="pause-button" onClick={() => setRecording(!recording)} aria-label={recording ? "Pause recording" : "Resume recording"}>
-              <Icon name={recording ? "pause" : "mic"} size={19} />
+            <button className="pause-button" onClick={togglePause} aria-label={status === "paused" ? "Resume recording" : "Start or pause recording"}>
+              <Icon name={status === "recording" ? "pause" : "mic"} size={19} />
             </button>
-            <button className="stop-button" onClick={() => { setRecording(false); setElapsed(0); }} aria-label="Stop recording">
+            <button className="stop-button" onClick={stopRecording} disabled={status === "idle" || status === "processing"} aria-label="Stop recording">
               <Icon name="stop" size={17} />
             </button>
           </div>
@@ -106,12 +245,19 @@ export default function App() {
             <p>Words appear here as the conversation unfolds.</p>
           </div>
           <div className="document-actions">
+            <button onClick={() => void startRecording()} disabled={status !== "idle"}>
+              <Icon name="mic" size={16} />New session
+            </button>
             <button onClick={copyTranscript}><Icon name="copy" size={16} />{copied ? "Copied" : "Copy"}</button>
             <button className="export-button" onClick={exportTranscript}><Icon name="download" size={16} />Export</button>
           </div>
         </div>
 
         <div className="transcript-card">
+          {error && <p role="alert">{error}</p>}
+          {sessions.length === 0 && status !== "processing" && (
+            <p className="empty-state">Your completed recording sessions will appear here.</p>
+          )}
           {transcript.map((line, index) => (
             <article className="transcript-line" key={`${line.speaker}-${line.time}`}>
               <div className="speaker">
@@ -124,10 +270,10 @@ export default function App() {
                 </div>
               </div>
               <p>{line.text}</p>
-              {index === transcript.length - 1 && recording && <span className="cursor" />}
+              {index === transcript.length - 1 && status === "recording" && <span className="cursor" />}
             </article>
           ))}
-          {recording && <div className="thinking"><span /><span /><span /></div>}
+          {status === "processing" && <div className="thinking"><span /><span /><span /></div>}
         </div>
       </section>
     </main>

@@ -274,6 +274,13 @@ h1 {
   box-shadow: 0 12px 36px rgba(56, 49, 39, 0.045);
 }
 
+.empty-state {
+  padding: 32px 0;
+  color: #99948b;
+  font-size: 12px;
+  text-align: center;
+}
+
 .transcript-line {
   position: relative;
   padding: 24px 0;
