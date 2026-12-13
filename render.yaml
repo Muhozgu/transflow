@@ -19,7 +19,7 @@ services:
     runtime: static
     rootDir: frontend
     plan: free
-    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build
+    buildCommand: npx --yes pnpm@10.34.3 install --frozen-lockfile && npx --yes pnpm@10.34.3 build
     staticPublishPath: dist
     autoDeployTrigger: commit
     headers:

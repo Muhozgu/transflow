@@ -197,7 +197,7 @@ export default function App() {
         <div className="brand-mark"><Icon name="wave" size={22} /></div>
         <div>
           <span className="eyebrow">LIVE SESSION</span>
-          <h1>Product design sync</h1>
+          <h1>Transflow</h1>
           <p>Tuesday, May 21 · 10:02 AM</p>
         </div>
       </header>

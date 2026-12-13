@@ -34,6 +34,12 @@ $env:VITE_API_URL = "https://api.example.com"
 pnpm build
 ```
 
+Render's frontend build command runs pnpm through `npx` instead of using
+Corepack, avoiding Corepack's read-only `/usr/bin` shim error.
+
+For a manually-created Render static site, set `NODE_VERSION=22` or `NODE_VERSION=24`
+and use the same `npx` build command.
+
 Add the frontend origin to `CORS_ORIGINS` in the repository-root `.env` when
 using a separate backend origin.
 
